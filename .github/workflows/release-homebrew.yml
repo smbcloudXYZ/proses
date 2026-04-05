@@ -1,0 +1,198 @@
+name: Homebrew Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_NAME: proses
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+          - arch: amd64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: homebrew-${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          ARCHIVE_NAME="${PROJECT_NAME}-macos-${{ matrix.arch }}.tar.gz"
+
+          mkdir -p staging
+          cp "target/${{ matrix.target }}/release/${PROJECT_NAME}" staging/
+          strip "staging/${PROJECT_NAME}"
+
+          tar -C staging -czf "${ARCHIVE_NAME}" "${PROJECT_NAME}"
+
+          shasum -a 256 "${ARCHIVE_NAME}" | awk '{print $1}' > "${ARCHIVE_NAME}.sha256"
+
+          echo "Archive: ${ARCHIVE_NAME}"
+          echo "SHA256:  $(cat "${ARCHIVE_NAME}.sha256")"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: proses-macos-${{ matrix.arch }}
+          path: |
+            proses-macos-${{ matrix.arch }}.tar.gz
+            proses-macos-${{ matrix.arch }}.tar.gz.sha256
+
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          files: proses-macos-${{ matrix.arch }}.tar.gz
+
+  update-homebrew-tap:
+    name: Update Homebrew tap
+    needs: build-macos
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve tag and version
+        id: release
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+
+          echo "tag=${TAG}"     >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Read SHA256 checksums
+        id: sha
+        shell: bash
+        run: |
+          ARM64_SHA=$(cat artifacts/proses-macos-arm64/proses-macos-arm64.tar.gz.sha256)
+          AMD64_SHA=$(cat artifacts/proses-macos-amd64/proses-macos-amd64.tar.gz.sha256)
+
+          echo "arm64=${ARM64_SHA}" >> "$GITHUB_OUTPUT"
+          echo "amd64=${AMD64_SHA}" >> "$GITHUB_OUTPUT"
+
+          echo "ARM64 SHA256: ${ARM64_SHA}"
+          echo "AMD64 SHA256: ${AMD64_SHA}"
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: smbcloudXYZ/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Generate formula
+        shell: bash
+        run: |
+          VERSION="${{ steps.release.outputs.version }}"
+          TAG="${{ steps.release.outputs.tag }}"
+          ARM64_SHA="${{ steps.sha.outputs.arm64 }}"
+          AMD64_SHA="${{ steps.sha.outputs.amd64 }}"
+          REPO="smbcloudXYZ/proses"
+
+          mkdir -p homebrew-tap/Formula
+
+          cat > homebrew-tap/Formula/proses.rb <<FORMULA
+          # frozen_string_literal: true
+
+          # Homebrew formula for Proses (\`proses\` binary).
+          class Proses < Formula
+            desc 'Professional Secure Execution System — fast, secure process manager'
+            homepage 'https://github.com/${REPO}'
+            version '${VERSION}'
+            license 'MIT'
+
+            on_macos do
+              on_arm do
+                url 'https://github.com/${REPO}/releases/download/${TAG}/proses-macos-arm64.tar.gz'
+                sha256 '${ARM64_SHA}'
+              end
+              on_intel do
+                url 'https://github.com/${REPO}/releases/download/${TAG}/proses-macos-amd64.tar.gz'
+                sha256 '${AMD64_SHA}'
+              end
+            end
+
+            def install
+              bin.install 'proses'
+            end
+
+            test do
+              system "#{bin}/proses", '--version'
+            end
+          end
+          FORMULA
+
+          echo "Generated formula:"
+          cat homebrew-tap/Formula/proses.rb
+
+      - name: Commit and push
+        shell: bash
+        run: |
+          VERSION="${{ steps.release.outputs.version }}"
+
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/proses.rb
+          git diff --cached --quiet && echo "No changes to commit." && exit 0
+          git commit -m "Update proses to ${VERSION}"
+          git push

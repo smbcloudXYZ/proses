@@ -1,0 +1,133 @@
+name: Publish to crates.io
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+      dry_run:
+        description: "Dry run (do not publish)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  # Required for crates.io trusted publishing — allows the job to request
+  # a GitHub OIDC token and exchange it for a short-lived crates.io token.
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    name: Publish to crates.io
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve tag and version
+        id: release
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+
+          echo "tag=${TAG}"         >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: publish
+
+      - name: Verify Cargo.toml version matches tag
+        shell: bash
+        run: |
+          CARGO_VERSION=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "proses") | .version')
+          TAG_VERSION="${{ steps.release.outputs.version }}"
+
+          echo "Cargo.toml version : ${CARGO_VERSION}"
+          echo "Release tag version: ${TAG_VERSION}"
+
+          if [[ "${CARGO_VERSION}" != "${TAG_VERSION}" ]]; then
+            echo "::error::Version mismatch — bump version in Cargo.toml before releasing."
+            exit 1
+          fi
+
+      - name: Run tests
+        shell: bash
+        run: cargo test --locked
+
+      # ── Trusted publishing ────────────────────────────────────────────────
+      # 1. Request a GitHub OIDC token scoped to crates.io.
+      # 2. Exchange it with the crates.io trusted-publishing endpoint for a
+      #    short-lived API token (valid for one publish operation only).
+      # 3. Mask the token immediately so it never appears in logs.
+      #
+      # Prerequisites (one-time setup):
+      #   • On crates.io → your crate → "Trusted Publishing" tab, add a publisher:
+      #       Repository owner : smbcloudXYZ
+      #       Repository name  : proses
+      #       Workflow filename: release-crate.yml
+      #       Environment name : (leave blank, or match the `environment:` key below)
+      #   • No repository secret is required — the OIDC handshake replaces it.
+      - name: Obtain crates.io publish token via OIDC
+        id: crates-token
+        shell: bash
+        run: |
+          # Request a GitHub OIDC JWT scoped to crates.io.
+          OIDC_TOKEN=$(curl --silent --fail \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" \
+            | jq -r '.value')
+
+          if [[ -z "${OIDC_TOKEN}" || "${OIDC_TOKEN}" == "null" ]]; then
+            echo "::error::Failed to obtain OIDC token — ensure id-token: write is set."
+            exit 1
+          fi
+
+          # Exchange the OIDC JWT for a short-lived crates.io publish token.
+          RESPONSE=$(curl --silent --fail \
+            -X POST "https://crates.io/api/v1/trusted_publishing/tokens" \
+            -H "Content-Type: application/json" \
+            -d "{\"jwt\": \"${OIDC_TOKEN}\"}")
+
+          CRATES_TOKEN=$(echo "${RESPONSE}" | jq -r '.token')
+
+          if [[ -z "${CRATES_TOKEN}" || "${CRATES_TOKEN}" == "null" ]]; then
+            echo "::error::Failed to exchange OIDC token — check your trusted publisher config on crates.io."
+            echo "Response: ${RESPONSE}"
+            exit 1
+          fi
+
+          # Mask the token so it is redacted in all subsequent log output.
+          echo "::add-mask::${CRATES_TOKEN}"
+          echo "token=${CRATES_TOKEN}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-token.outputs.token }}
+        run: |
+          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
+            echo "Dry run — package will not be published."
+            cargo publish --locked --dry-run
+          else
+            cargo publish --locked
+          fi

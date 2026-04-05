@@ -1,6 +1,61 @@
 [package]
 name = "proses"
-version = "0.1.0"
-edition = "2024"
+version = "0.1.1"
+edition = "2021"
+description = "Proses – Professional Secure Execution System"
+license = "MIT"
+repository = "https://github.com/smbcloudXYZ/proses"
+homepage = "https://smbcloud.xyz"
+documentation = "https://docs.rs/proses"
+keywords = ["process-manager", "daemon", "deploy", "nextjs", "tui"]
+categories = ["command-line-utilities", "os"]
 
+[[bin]]
+name = "proses"
+path = "src/main.rs"
+
+# ── Runtime ────────────────────────────────────────────────────────────────────
 [dependencies]
+
+# CLI argument parsing
+clap = { version = "4", features = ["derive"] }
+
+# Async runtime – used exclusively inside the background daemon process.
+# The CLI itself is fully synchronous.
+tokio = { version = "1", features = ["full"] }
+
+# ── Serialisation ──────────────────────────────────────────────────────────────
+
+# IPC protocol (newline-delimited JSON over a Unix domain socket) +
+# persistent state store (~/.proses/store.json)
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Timestamps and uptime calculations
+chrono = { version = "0.4", features = ["serde"] }
+
+# ── Terminal UI ────────────────────────────────────────────────────────────────
+
+# Primary TUI framework – live dashboard, log viewer, process table
+ratatui   = "0.29"
+
+# Event handling (keyboard, resize) – must match the version ratatui 0.29 uses
+crossterm = "0.28"
+
+# ── System / Unix ──────────────────────────────────────────────────────────────
+
+# Low-level Unix syscalls: fork(2), setsid(2), dup2(2), kill(2), waitpid(2)
+# All signal operations are done via raw libc for maximum portability and to
+# avoid any version-skew issues with higher-level wrappers.
+libc = "0.2"
+
+# ── Utilities ──────────────────────────────────────────────────────────────────
+
+# Ergonomic error handling throughout
+anyhow = "1"
+
+# Home-directory resolution for ~/.proses/
+home = "0.5"
+
+# One-time global initialisation of the Config singleton
+once_cell = "1"
