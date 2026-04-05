@@ -15,6 +15,9 @@ on:
 
 permissions:
   contents: read
+  # Required for crates.io trusted publishing — allows the job to request
+  # a GitHub OIDC token and exchange it for a short-lived crates.io token.
+  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -71,10 +74,56 @@ jobs:
         shell: bash
         run: cargo test --locked
 
+      # ── Trusted publishing ────────────────────────────────────────────────
+      # 1. Request a GitHub OIDC token scoped to crates.io.
+      # 2. Exchange it with the crates.io trusted-publishing endpoint for a
+      #    short-lived API token (valid for one publish operation only).
+      # 3. Mask the token immediately so it never appears in logs.
+      #
+      # Prerequisites (one-time setup):
+      #   • On crates.io → your crate → "Trusted Publishing" tab, add a publisher:
+      #       Repository owner : smbcloudXYZ
+      #       Repository name  : proses
+      #       Workflow filename: release-crate.yml
+      #       Environment name : (leave blank, or match the `environment:` key below)
+      #   • No repository secret is required — the OIDC handshake replaces it.
+      - name: Obtain crates.io publish token via OIDC
+        id: crates-token
+        shell: bash
+        run: |
+          # Request a GitHub OIDC JWT scoped to crates.io.
+          OIDC_TOKEN=$(curl --silent --fail \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" \
+            | jq -r '.value')
+
+          if [[ -z "${OIDC_TOKEN}" || "${OIDC_TOKEN}" == "null" ]]; then
+            echo "::error::Failed to obtain OIDC token — ensure id-token: write is set."
+            exit 1
+          fi
+
+          # Exchange the OIDC JWT for a short-lived crates.io publish token.
+          RESPONSE=$(curl --silent --fail \
+            -X POST "https://crates.io/api/v1/trusted_publishing/tokens" \
+            -H "Content-Type: application/json" \
+            -d "{\"jwt\": \"${OIDC_TOKEN}\"}")
+
+          CRATES_TOKEN=$(echo "${RESPONSE}" | jq -r '.token')
+
+          if [[ -z "${CRATES_TOKEN}" || "${CRATES_TOKEN}" == "null" ]]; then
+            echo "::error::Failed to exchange OIDC token — check your trusted publisher config on crates.io."
+            echo "Response: ${RESPONSE}"
+            exit 1
+          fi
+
+          # Mask the token so it is redacted in all subsequent log output.
+          echo "::add-mask::${CRATES_TOKEN}"
+          echo "token=${CRATES_TOKEN}" >> "$GITHUB_OUTPUT"
+
       - name: Publish
         shell: bash
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-token.outputs.token }}
         run: |
           if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
             echo "Dry run — package will not be published."
