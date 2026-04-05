@@ -1,9 +1,14 @@
 [package]
 name = "proses"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Proses – Professional Secure Execution System"
 license = "MIT"
+repository = "https://github.com/smbcloudXYZ/proses"
+homepage = "https://smbcloud.xyz"
+documentation = "https://docs.rs/proses"
+keywords = ["process-manager", "daemon", "deploy", "nextjs", "tui"]
+categories = ["command-line-utilities", "os"]
 
 [[bin]]
 name = "proses"
