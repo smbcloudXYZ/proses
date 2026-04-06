@@ -1,0 +1,135 @@
+name: Debian Package Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_NAME: proses
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-deb:
+    name: Build .deb (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-gnu
+            cross-packages: ""
+            linker: ""
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+            cross-packages: "gcc-aarch64-linux-gnu"
+            linker: "aarch64-linux-gnu-gcc"
+
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compilation toolchain
+        if: matrix.cross-packages != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.cross-packages }}
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: deb-${{ matrix.target }}
+
+      # Configure the cross-linker so Cargo can link arm64 binaries on an
+      # x86_64 host.  This file is only written for cross-compilation jobs;
+      # native amd64 builds need no extra configuration.
+      - name: Configure cross-linker
+        if: matrix.linker != ''
+        shell: bash
+        run: |
+          mkdir -p .cargo
+          printf '[target.${{ matrix.target }}]\nlinker = "${{ matrix.linker }}"\n' >> .cargo/config.toml
+
+      - name: Verify Cargo.toml version matches tag
+        shell: bash
+        run: |
+          CARGO_VERSION=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "proses") | .version')
+          TAG_VERSION="${{ steps.tag.outputs.tag }}"
+          TAG_VERSION="${TAG_VERSION#v}"
+
+          echo "Cargo.toml version : ${CARGO_VERSION}"
+          echo "Release tag version: ${TAG_VERSION}"
+
+          if [[ "${CARGO_VERSION}" != "${TAG_VERSION}" ]]; then
+            echo "::error::Version mismatch — bump version in Cargo.toml before releasing."
+            exit 1
+          fi
+
+      # cargo-deb compiles the binary and assembles the .deb in one step.
+      # For cross-compiled targets it automatically locates the
+      # target-prefixed strip (e.g. aarch64-linux-gnu-strip) that ships
+      # with the gcc-<arch>-linux-gnu package installed above.
+      - name: Build .deb package
+        shell: bash
+        run: cargo deb --target ${{ matrix.target }} --locked
+
+      - name: Rename .deb with architecture suffix
+        id: deb
+        shell: bash
+        run: |
+          DEB_FILE=$(find "target/${{ matrix.target }}/debian" -name '*.deb' -print -quit)
+
+          if [[ -z "${DEB_FILE}" ]]; then
+            echo "::error::No .deb file found in target/${{ matrix.target }}/debian/"
+            exit 1
+          fi
+
+          echo "path=${DEB_FILE}"     >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${DEB_FILE}")" >> "$GITHUB_OUTPUT"
+
+      - name: Inspect package
+        shell: bash
+        run: dpkg-deb --info "${{ steps.deb.outputs.path }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: ${{ steps.deb.outputs.path }}
+
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          files: ${{ steps.deb.outputs.path }}
