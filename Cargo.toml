@@ -59,3 +59,18 @@ home = "0.5"
 
 # One-time global initialisation of the Config singleton
 once_cell = "1"
+
+# ── Debian packaging (cargo-deb) ──────────────────────────────────────────────
+[package.metadata.deb]
+maintainer = "Seto Elkahfi <hej@setoelkahfi.se>"
+section = "utils"
+priority = "optional"
+depends = "libc6 (>= 2.17)"
+extended-description = """\
+Proses is a fast, secure process manager built in Rust. \
+One command starts your app, supervises it, restarts it on crash, \
+and captures its logs — no config files, no Node runtime, \
+no dependency hell. A single binary. A live terminal dashboard."""
+assets = [
+    ["target/release/proses", "usr/bin/", "755"],
+]

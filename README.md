@@ -2,7 +2,6 @@
 <h1>
 <p align="center">
   <img src="./assets/proses-logo.png" alt="Proses Logo" width="500">
-  <br>Proses
 </h1>
   <p align="center">
     <br />
