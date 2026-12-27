@@ -47,4 +47,4 @@ If you encounter an issue, please report it on the [proses repository](https://g
 
 ## License
 
-MIT — Copyright © 2026 [smbCloud](https://smbcloud.xyz)
+MIT — Copyright © 2026 Seto Elkahfi ([smbCloud](https://smbcloud.xyz)). Distributed by [Splitfire AB](https://5mb.app).
